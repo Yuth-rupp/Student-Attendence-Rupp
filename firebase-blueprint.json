@@ -1,0 +1,368 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Linked college user profile with role, department, and active status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "hod", "lecturer", "class_monitor", "student"] },
+        "active": { "type": "boolean" },
+        "departmentId": { "type": "string" },
+        "studentCode": { "type": "string" },
+        "preferredLanguage": { "type": "string", "enum": ["en", "km"] },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "guideDismissed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "role", "active", "createdAt", "updatedAt"]
+    },
+    "Invite": {
+      "title": "Invite",
+      "description": "Admin-managed allowlist entry keyed by lowercase email for first Google sign-in linking.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email" },
+        "name": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "hod", "lecturer", "class_monitor", "student"] },
+        "departmentId": { "type": "string" },
+        "studentCode": { "type": "string" },
+        "active": { "type": "boolean" },
+        "linkedUid": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "role", "active", "createdAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Academic department with assigned Head of Department.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "hodUid": { "type": "string" },
+        "hodName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "createdAt", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Course subject belonging to a department.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "credits": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "departmentId", "credits", "createdAt", "updatedAt"]
+    },
+    "AcademicYear": {
+      "title": "AcademicYear",
+      "description": "Academic year calendar period.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "active": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "startDate", "endDate", "active", "archived", "createdAt"]
+    },
+    "Semester": {
+      "title": "Semester",
+      "description": "Semester within an academic year; supports archiving without deleting records.",
+      "type": "object",
+      "properties": {
+        "academicYearId": { "type": "string" },
+        "name": { "type": "string" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "active": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "archivedAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["academicYearId", "name", "startDate", "endDate", "active", "archived", "createdAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Physical classroom or lab for timetable scheduling.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "building": { "type": "string" },
+        "capacity": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "building", "capacity", "active", "createdAt"]
+    },
+    "Holiday": {
+      "title": "Holiday",
+      "description": "College holiday where sessions require an explicit reason.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "academicYearId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "name", "createdAt"]
+    },
+    "ClassSection": {
+      "title": "ClassSection",
+      "description": "Scheduled class section linking subject, department, semester, lecturer, monitor, and late threshold.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "academicYearId": { "type": "string" },
+        "lecturerUid": { "type": "string" },
+        "lecturerEmail": { "type": "string" },
+        "lecturerName": { "type": "string" },
+        "monitorUid": { "type": "string" },
+        "monitorEmail": { "type": "string" },
+        "monitorName": { "type": "string" },
+        "roomId": { "type": "string" },
+        "lateThresholdMinutes": { "type": "number" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "subjectId", "departmentId", "lateThresholdMinutes", "archived", "createdAt", "updatedAt"]
+    },
+    "Enrolment": {
+      "title": "Enrolment",
+      "description": "Student enrolment in a class section.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "lecturerUid": { "type": "string" },
+        "monitorUid": { "type": "string" },
+        "studentUid": { "type": "string" },
+        "studentEmail": { "type": "string", "format": "email" },
+        "studentName": { "type": "string" },
+        "studentCode": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "departmentId", "studentEmail", "studentName", "active", "createdAt", "updatedAt"]
+    },
+    "TimetableEntry": {
+      "title": "TimetableEntry",
+      "description": "Weekly recurring timetable slot with clash prevention across lecturer, room, and class.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "lecturerUid": { "type": "string" },
+        "lecturerName": { "type": "string" },
+        "roomId": { "type": "string" },
+        "roomCode": { "type": "string" },
+        "dayOfWeek": { "type": "number" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "departmentId", "roomId", "dayOfWeek", "startTime", "endTime", "archived", "createdAt", "updatedAt"]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "Individual class attendance session supporting manual marking, monitor drafting, QR check-in, substitutes, make-ups, and cancellations.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "semesterId": { "type": "string" },
+        "date": { "type": "string" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "roomId": { "type": "string" },
+        "roomCode": { "type": "string" },
+        "lecturerUid": { "type": "string" },
+        "lecturerName": { "type": "string" },
+        "substituteUid": { "type": "string" },
+        "substituteName": { "type": "string" },
+        "monitorUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["draft", "open", "submitted", "cancelled"] },
+        "isMakeup": { "type": "boolean" },
+        "cancelReason": { "type": "string" },
+        "holidayReason": { "type": "string" },
+        "lateThresholdMinutes": { "type": "integer", "minimum": 0, "maximum": 180 },
+        "openedAt": { "type": "string" },
+        "openedAtTs": { "type": "string", "format": "date-time" },
+        "submittedAt": { "type": "string" },
+        "submittedByUid": { "type": "string" },
+        "version": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "departmentId", "date", "startTime", "endTime", "lecturerUid", "status", "lateThresholdMinutes", "version", "createdAt", "updatedAt"]
+    },
+    "SessionPrivateQr": {
+      "title": "SessionPrivateQr",
+      "description": "Rotating 30-second QR secret code stored in a private subcollection unreadable by students.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 32, "maxLength": 256 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "expiresAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Per-student attendance status within a session.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "date": { "type": "string" },
+        "lecturerUid": { "type": "string" },
+        "substituteUid": { "type": "string" },
+        "monitorUid": { "type": "string" },
+        "studentUid": { "type": "string" },
+        "studentEmail": { "type": "string" },
+        "studentName": { "type": "string" },
+        "studentCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["present", "late", "absent", "leave"] },
+        "method": { "type": "string", "enum": ["manual", "qr", "leave", "auto"] },
+        "checkedInAt": { "type": "string" },
+        "markedByUid": { "type": "string" },
+        "correctionReason": { "type": "string" },
+        "qrCode": { "type": "string", "minLength": 32, "maxLength": 256 },
+        "version": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "classId", "departmentId", "studentEmail", "studentName", "status", "method", "version", "updatedAt"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Student leave or permission request reviewed by Lecturer or HoD.",
+      "type": "object",
+      "properties": {
+        "studentUid": { "type": "string" },
+        "studentEmail": { "type": "string" },
+        "studentName": { "type": "string" },
+        "studentCode": { "type": "string" },
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "lecturerUid": { "type": "string" },
+        "type": { "type": "string", "enum": ["leave", "permission"] },
+        "fromDate": { "type": "string" },
+        "toDate": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewerUid": { "type": "string" },
+        "reviewerName": { "type": "string" },
+        "reviewerRole": { "type": "string" },
+        "reviewerComment": { "type": "string" },
+        "reviewedAt": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentUid", "studentEmail", "studentName", "classId", "departmentId", "type", "fromDate", "toDate", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification for leave decisions, low attendance alerts, and unsubmitted session reminders.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "kind": { "type": "string", "enum": ["leave_status", "low_attendance", "session_reminder", "system"] },
+        "read": { "type": "boolean" },
+        "linkTab": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "title", "body", "kind", "read", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only immutable audit log recording actor, action, target, old/new values, reason, and server timestamp.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "action": { "type": "string" },
+        "targetCollection": { "type": "string" },
+        "targetId": { "type": "string" },
+        "oldValue": { "type": "string" },
+        "newValue": { "type": "string" },
+        "reason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "targetCollection", "targetId", "createdAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Global college attendance thresholds, data retention period, and privacy notice.",
+      "type": "object",
+      "properties": {
+        "lowAttendanceThreshold": { "type": "number" },
+        "retentionDays": { "type": "number" },
+        "privacyNoticeEn": { "type": "string" },
+        "privacyNoticeKm": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string" }
+      },
+      "required": ["lowAttendanceThreshold", "retentionDays", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": "User", "description": "Linked user accounts with verified email and role." },
+    "/invites/{email}": { "schema": "Invite", "description": "Admin allowlist entries keyed by lowercase email." },
+    "/departments/{deptId}": { "schema": "Department", "description": "Academic departments." },
+    "/subjects/{subjectId}": { "schema": "Subject", "description": "Academic subjects." },
+    "/academicYears/{yearId}": { "schema": "AcademicYear", "description": "Academic years." },
+    "/semesters/{semesterId}": { "schema": "Semester", "description": "Semesters with archive support." },
+    "/rooms/{roomId}": { "schema": "Room", "description": "Classrooms and labs." },
+    "/holidays/{holidayId}": { "schema": "Holiday", "description": "College holidays." },
+    "/classes/{classId}": { "schema": "ClassSection", "description": "Class sections assigned to lecturers and monitors." },
+    "/enrolments/{enrolmentId}": { "schema": "Enrolment", "description": "Student enrolments per class." },
+    "/timetableEntries/{entryId}": { "schema": "TimetableEntry", "description": "Weekly timetable schedule entries." },
+    "/sessions/{sessionId}": { "schema": "AttendanceSession", "description": "Class attendance sessions." },
+    "/sessions/{sessionId}/private/qr": { "schema": "SessionPrivateQr", "description": "Private rotating QR secret code (unreadable by students; written by assigned lecturer/substitute while session is open)." },
+    "/attendanceRecords/{recordId}": { "schema": "AttendanceRecord", "description": "Per-student attendance records across sessions (top-level for indexed student/class/date queries)." },
+    "/leaveRequests/{requestId}": { "schema": "LeaveRequest", "description": "Student leave and permission requests." },
+    "/notifications/{notifId}": { "schema": "Notification", "description": "In-app notifications per user." },
+    "/auditLogs/{logId}": { "schema": "AuditLog", "description": "Append-only audit trail." },
+    "/settings/{docId}": { "schema": "SystemSettings", "description": "Global system configuration." }
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "Smart Attendance",
+  "description": "Smart College Attendance System with role-based dashboards, rotating QR check-in, manual roll call, timetable clash detection, leave and permission requests, reporting, and user management.",
+  "requestFramePermissions": []
+}

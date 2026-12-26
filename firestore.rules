@@ -1,0 +1,931 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Core Authentication & Authorization Helpers
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // Bootstrap admin email is stored in a client-inaccessible document
+    // (/system/bootstrap { adminEmail: "lowercase-email" }) created manually
+    // in the Firebase Console. Zero personal emails are hardcoded in source.
+    function isBootstrapAdmin() {
+      let bootPath = /databases/$(database)/documents/system/bootstrap;
+      return isAuthenticated() &&
+        exists(bootPath) &&
+        get(bootPath).data.adminEmail is string &&
+        get(bootPath).data.adminEmail.lower() == authEmail();
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function classDocPath(classId) {
+      return /databases/$(database)/documents/classes/$(classId);
+    }
+
+    function enrolmentPath(classId, email) {
+      return /databases/$(database)/documents/enrolments/$(classId + '__' + email.lower());
+    }
+
+    function currentUser() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function activeRole() {
+      let uidPath = userDocPath(request.auth.uid);
+      return !isAuthenticated() ? 'none' : (
+        exists(uidPath)
+          ? (get(uidPath).data.active == true ? get(uidPath).data.role : 'none')
+          : (isBootstrapAdmin() ? 'admin' : 'none')
+      );
+    }
+
+    function isActiveUser() {
+      return activeRole() != 'none';
+    }
+
+    function userDept() {
+      let u = currentUser();
+      return ('departmentId' in u) ? u.departmentId : '';
+    }
+
+    function isAdmin() {
+      return activeRole() == 'admin';
+    }
+
+    function isHoD() {
+      return activeRole() == 'hod';
+    }
+
+    function isLecturer() {
+      return activeRole() == 'lecturer';
+    }
+
+    function isMonitor() {
+      return activeRole() == 'class_monitor';
+    }
+
+    function isStudent() {
+      return activeRole() == 'student';
+    }
+
+    function isEnrolledInClass(classId) {
+      let enrollPath = enrolmentPath(classId, authEmail());
+      return classId is string &&
+        classId.size() >= 1 &&
+        classId.size() <= 128 &&
+        exists(enrollPath) &&
+        get(enrollPath).data.active == true;
+    }
+
+    function validRole(role) {
+      return role in ['admin', 'hod', 'lecturer', 'class_monitor', 'student'];
+    }
+
+    function validAttendanceStatus(status) {
+      return status in ['present', 'late', 'absent', 'leave'];
+    }
+
+    function validSessionStatus(status) {
+      return status in ['draft', 'open', 'submitted', 'cancelled'];
+    }
+
+    // =========================================================================
+    // Session & QR Check-In Verification Helpers
+    // =========================================================================
+
+    function sessionPath(sessionId) {
+      return /databases/$(database)/documents/sessions/$(sessionId);
+    }
+
+    function qrDocPath(sessionId) {
+      return /databases/$(database)/documents/sessions/$(sessionId)/private/qr;
+    }
+
+    function canManageSessionQr(sessionId) {
+      let role = activeRole();
+      let sPath = sessionPath(sessionId);
+      return exists(sPath) && (
+        role == 'admin' ||
+        (role == 'lecturer' && (
+          get(sPath).data.lecturerUid == request.auth.uid ||
+          get(sPath).data.substituteUid == request.auth.uid
+        ))
+      );
+    }
+
+    function isValidQrCodeWrite(sessionId) {
+      let d = request.resource.data;
+      return canManageSessionQr(sessionId) &&
+        get(sessionPath(sessionId)).data.status == 'open' &&
+        d.keys().hasAll(['code', 'expiresAt', 'updatedAt']) &&
+        d.keys().hasOnly(['code', 'expiresAt', 'updatedAt']) &&
+        d.code is string &&
+        d.code.size() >= 32 &&
+        d.code.size() <= 256 &&
+        d.expiresAt is timestamp &&
+        d.expiresAt > request.time &&
+        d.expiresAt <= request.time + duration.value(45, 's') &&
+        d.updatedAt == request.time;
+    }
+
+    function studentQrRecordKeys() {
+      return [
+        'sessionId',
+        'classId',
+        'className',
+        'subjectId',
+        'subjectName',
+        'departmentId',
+        'date',
+        'lecturerUid',
+        'substituteUid',
+        'monitorUid',
+        'studentUid',
+        'studentEmail',
+        'studentName',
+        'studentCode',
+        'status',
+        'method',
+        'checkedInAt',
+        'markedByUid',
+        'qrCode',
+        'version',
+        'updatedAt'
+      ];
+    }
+
+    function expectedQrStatus(session) {
+      return request.time <= session.openedAtTs + duration.value(session.lateThresholdMinutes, 'm')
+        ? 'present'
+        : 'late';
+    }
+
+    function matchesStudentQrSessionAndCode(recordId, data) {
+      let session = get(sessionPath(data.sessionId)).data;
+      let qr = get(qrDocPath(data.sessionId)).data;
+      let profile = currentUser();
+      let email = authEmail();
+      return recordId == (data.sessionId + '__' + email) &&
+        session.status == 'open' &&
+        session.openedAtTs is timestamp &&
+        session.lateThresholdMinutes is int &&
+        session.lateThresholdMinutes >= 0 &&
+        session.lateThresholdMinutes <= 180 &&
+        isEnrolledInClass(session.classId) &&
+        data.classId == session.classId &&
+        data.className == session.className &&
+        data.subjectId == session.subjectId &&
+        data.subjectName == session.subjectName &&
+        data.departmentId == session.departmentId &&
+        data.date == session.date &&
+        data.lecturerUid == session.lecturerUid &&
+        data.substituteUid == session.substituteUid &&
+        data.monitorUid == session.monitorUid &&
+        data.studentUid == request.auth.uid &&
+        data.studentEmail == email &&
+        data.studentName is string &&
+        data.studentName.size() >= 1 &&
+        data.studentName.size() <= 120 &&
+        data.studentName == profile.name &&
+        data.studentCode is string &&
+        data.studentCode.size() <= 40 &&
+        (
+          ('studentCode' in profile && data.studentCode == profile.studentCode) ||
+          (!('studentCode' in profile) && data.studentCode == '')
+        ) &&
+        data.method == 'qr' &&
+        qr.code is string &&
+        qr.expiresAt is timestamp &&
+        data.qrCode == qr.code &&
+        qr.expiresAt > request.time &&
+        data.status in ['present', 'late'] &&
+        data.status == expectedQrStatus(session) &&
+        data.checkedInAt == request.time &&
+        data.updatedAt == request.time &&
+        data.markedByUid == request.auth.uid &&
+        data.version is int &&
+        data.version == 1;
+    }
+
+    function canStudentQrCheckIn(recordId, data) {
+      let keys = studentQrRecordKeys();
+      return data.keys().hasAll(keys) &&
+        data.keys().hasOnly(keys) &&
+        data.sessionId is string &&
+        data.sessionId.size() >= 1 &&
+        data.sessionId.size() <= 128 &&
+        data.qrCode is string &&
+        data.qrCode.size() >= 32 &&
+        data.qrCode.size() <= 256 &&
+        exists(sessionPath(data.sessionId)) &&
+        exists(qrDocPath(data.sessionId)) &&
+        matchesStudentQrSessionAndCode(recordId, data);
+    }
+
+    function matchesSessionAndEnrolmentForCreate(data) {
+      let s = get(sessionPath(data.sessionId)).data;
+      let enr = get(enrolmentPath(data.classId, data.studentEmail)).data;
+      return enr.active == true &&
+        enr.classId == s.classId &&
+        data.classId == s.classId &&
+        data.departmentId == s.departmentId &&
+        data.lecturerUid == s.lecturerUid &&
+        data.substituteUid == s.substituteUid &&
+        data.monitorUid == s.monitorUid &&
+        data.studentUid == enr.studentUid &&
+        data.studentEmail.lower() == enr.studentEmail.lower();
+    }
+
+    function canStaffCreateAttendance(recordId, data, role) {
+      let sPath = sessionPath(data.sessionId);
+      let ePath = enrolmentPath(data.classId, data.studentEmail);
+      return role in ['admin', 'lecturer', 'class_monitor', 'hod'] &&
+        validAttendanceStatus(data.status) &&
+        data.sessionId is string &&
+        data.sessionId.size() >= 1 &&
+        data.sessionId.size() <= 128 &&
+        data.classId is string &&
+        data.classId.size() >= 1 &&
+        data.classId.size() <= 128 &&
+        data.studentEmail is string &&
+        data.studentEmail.size() >= 3 &&
+        data.studentEmail.size() <= 160 &&
+        data.studentUid is string &&
+        data.version is int &&
+        data.version == 1 &&
+        recordId == (data.sessionId + '__' + data.studentEmail.lower()) &&
+        exists(sPath) &&
+        exists(ePath) &&
+        matchesSessionAndEnrolmentForCreate(data) &&
+        (
+          role == 'admin' ||
+          (
+            role == 'lecturer' &&
+            (
+              get(sPath).data.lecturerUid == request.auth.uid ||
+              get(sPath).data.substituteUid == request.auth.uid
+            )
+          ) ||
+          (
+            role == 'class_monitor' &&
+            get(sPath).data.monitorUid == request.auth.uid &&
+            get(sPath).data.status == 'draft'
+          ) ||
+          (
+            role == 'hod' &&
+            get(sPath).data.departmentId == userDept() &&
+            userDept() != '' &&
+            data.status == 'leave' &&
+            data.method == 'leave'
+          )
+        );
+    }
+
+    function canStaffUpdateAttendance(data, prev, role) {
+      let sPath = sessionPath(prev.sessionId);
+      let ePath = enrolmentPath(prev.classId, prev.studentEmail);
+      return role in ['admin', 'lecturer', 'class_monitor', 'hod'] &&
+        validAttendanceStatus(data.status) &&
+        data.sessionId == prev.sessionId &&
+        data.classId == prev.classId &&
+        data.departmentId == prev.departmentId &&
+        data.lecturerUid == prev.lecturerUid &&
+        data.substituteUid == prev.substituteUid &&
+        data.monitorUid == prev.monitorUid &&
+        data.studentUid == prev.studentUid &&
+        data.studentEmail == prev.studentEmail &&
+        data.version is int &&
+        data.version > prev.version &&
+        exists(sPath) &&
+        exists(ePath) &&
+        get(ePath).data.active == true &&
+        (
+          get(sPath).data.status != 'submitted' ||
+          (data.correctionReason is string && data.correctionReason.size() >= 3) ||
+          data.method == 'leave'
+        ) &&
+        (
+          role == 'admin' ||
+          (
+            role == 'lecturer' &&
+            (
+              get(sPath).data.lecturerUid == request.auth.uid ||
+              get(sPath).data.substituteUid == request.auth.uid
+            )
+          ) ||
+          (
+            role == 'class_monitor' &&
+            get(sPath).data.monitorUid == request.auth.uid &&
+            get(sPath).data.status == 'draft'
+          ) ||
+          (
+            role == 'hod' &&
+            prev.departmentId == userDept() &&
+            userDept() != '' &&
+            data.status == 'leave' &&
+            data.method == 'leave'
+          )
+        );
+    }
+
+    // =========================================================================
+    // Notification & Audit Log Helpers
+    // =========================================================================
+
+    function isOwnLeaveLecturerNotification(leaveRequestId, recipientUid) {
+      let lrPath = /databases/$(database)/documents/leaveRequests/$(leaveRequestId);
+      return leaveRequestId is string &&
+        leaveRequestId.size() >= 1 &&
+        leaveRequestId.size() <= 128 &&
+        exists(lrPath) &&
+        get(lrPath).data.studentUid == request.auth.uid &&
+        get(lrPath).data.lecturerUid == recipientUid;
+    }
+
+    function isLecturerClassRecipient(classId, recipientEmail) {
+      let cPath = classDocPath(classId);
+      let ePath = enrolmentPath(classId, recipientEmail);
+      return classId is string &&
+        classId.size() >= 1 &&
+        classId.size() <= 128 &&
+        exists(cPath) &&
+        get(cPath).data.lecturerUid == request.auth.uid &&
+        exists(ePath) &&
+        get(ePath).data.active == true;
+    }
+
+    function isLecturerSessionRecipient(sessionId, recipientUid, recipientEmail) {
+      let sPath = sessionPath(sessionId);
+      return sessionId is string &&
+        sessionId.size() >= 1 &&
+        sessionId.size() <= 128 &&
+        exists(sPath) &&
+        (
+          get(sPath).data.lecturerUid == request.auth.uid ||
+          get(sPath).data.substituteUid == request.auth.uid
+        ) &&
+        (
+          get(sPath).data.substituteUid == recipientUid ||
+          (
+            exists(enrolmentPath(get(sPath).data.classId, recipientEmail)) &&
+            get(enrolmentPath(get(sPath).data.classId, recipientEmail)).data.active == true
+          )
+        );
+    }
+
+    function canCreateNotification(data) {
+      let role = activeRole();
+      let recPath = userDocPath(data.recipientUid);
+      return data.recipientUid is string &&
+        data.recipientUid.size() >= 1 &&
+        data.recipientUid.size() <= 128 &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 160 &&
+        data.body is string &&
+        data.body.size() >= 1 &&
+        data.body.size() <= 600 &&
+        data.kind in ['leave_status', 'low_attendance', 'session_reminder', 'system'] &&
+        data.read == false &&
+        (
+          (
+            role == 'student' &&
+            data.kind == 'leave_status' &&
+            ('leaveRequestId' in data) &&
+            isOwnLeaveLecturerNotification(data.leaveRequestId, data.recipientUid)
+          ) ||
+          (
+            role == 'admin' &&
+            exists(recPath)
+          ) ||
+          (
+            role == 'hod' &&
+            userDept() != '' &&
+            exists(recPath) &&
+            get(recPath).data.departmentId == userDept()
+          ) ||
+          (
+            role == 'lecturer' &&
+            exists(recPath) &&
+            (
+              (userDept() != '' && get(recPath).data.departmentId == userDept()) ||
+              (
+                ('classId' in data) &&
+                isLecturerClassRecipient(data.classId, get(recPath).data.email)
+              ) ||
+              (
+                ('sessionId' in data) &&
+                isLecturerSessionRecipient(data.sessionId, data.recipientUid, get(recPath).data.email)
+              )
+            )
+          )
+        );
+    }
+
+    function isAllowedAuditAction(role, action) {
+      return (role == 'admin' && action in [
+          'UPDATE_SETTINGS',
+          'UPSERT_USER_INVITE',
+          'REVOKE_USER_INVITE',
+          'ACTIVATE_USER',
+          'DEACTIVATE_USER',
+          'UPDATE_USER',
+          'UPSERT_ENROLMENT',
+          'REACTIVATE_ENROLMENT',
+          'DEACTIVATE_ENROLMENT',
+          'CREATE_DEPARTMENT',
+          'CREATE_SUBJECT',
+          'CREATE_CLASS',
+          'UPDATE_CLASS',
+          'CREATE_ACADEMIC_YEAR',
+          'CREATE_SEMESTER',
+          'ARCHIVE_SEMESTER',
+          'ARCHIVE_CLASS',
+          'ARCHIVE_TIMETABLE',
+          'CREATE_ROOM',
+          'CREATE_HOLIDAY',
+          'DELETE_HOLIDAY',
+          'CREATE_TIMETABLE_SLOT',
+          'FULL_DATA_EXPORT',
+          'START_SESSION',
+          'ONE_TAP_START_SESSION',
+          'SUBMIT_SESSION',
+          'CANCEL_SESSION',
+          'ASSIGN_SUBSTITUTE',
+          'ATTENDANCE_CORRECTION',
+          'APPROVE_LEAVE',
+          'REJECT_LEAVE'
+        ]) ||
+        (role == 'hod' && action in [
+          'APPROVE_LEAVE',
+          'REJECT_LEAVE',
+          'ATTENDANCE_CORRECTION'
+        ]) ||
+        (role == 'lecturer' && action in [
+          'START_SESSION',
+          'ONE_TAP_START_SESSION',
+          'SUBMIT_SESSION',
+          'CANCEL_SESSION',
+          'ASSIGN_SUBSTITUTE',
+          'ATTENDANCE_CORRECTION',
+          'APPROVE_LEAVE',
+          'REJECT_LEAVE'
+        ]) ||
+        (role == 'class_monitor' && action in [
+          'START_SESSION',
+          'ONE_TAP_START_SESSION'
+        ]) ||
+        (role == 'student' && action in [
+          'SUBMIT_LEAVE_REQUEST'
+        ]);
+    }
+
+    // =========================================================================
+    // Users & Invites (No Public Sign-Up, Strict Role Integrity)
+    // =========================================================================
+
+    match /users/{uid} {
+      allow get: if isAuthenticated() && (
+        request.auth.uid == uid ||
+        isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && resource.data.role in ['student', 'class_monitor', 'lecturer'])
+      );
+
+      allow list: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && resource.data.role in ['student', 'class_monitor', 'lecturer']);
+
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.auth.uid == uid &&
+        request.resource.data.uid == request.auth.uid &&
+        request.resource.data.email is string &&
+        request.resource.data.email.lower() == authEmail() &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() >= 1 &&
+        request.resource.data.name.size() <= 120 &&
+        request.resource.data.active == true &&
+        validRole(request.resource.data.role) &&
+        (
+          (isBootstrapAdmin() && request.resource.data.role == 'admin') ||
+          (
+            exists(/databases/$(database)/documents/invites/$(authEmail())) &&
+            get(/databases/$(database)/documents/invites/$(authEmail())).data.active == true &&
+            request.resource.data.role == get(/databases/$(database)/documents/invites/$(authEmail())).data.role &&
+            request.resource.data.departmentId == get(/databases/$(database)/documents/invites/$(authEmail())).data.departmentId
+          )
+        )
+      );
+
+      // Self-updates are restricted strictly to UI preference fields; name and role are Admin-managed.
+      allow update: if isAdmin() || (
+        isActiveUser() &&
+        request.auth.uid == uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'preferredLanguage', 'theme', 'guideDismissed', 'updatedAt'
+        ]) &&
+        (!('preferredLanguage' in request.resource.data) || request.resource.data.preferredLanguage in ['en', 'km']) &&
+        (!('theme' in request.resource.data) || request.resource.data.theme in ['light', 'dark']) &&
+        (!('guideDismissed' in request.resource.data) || request.resource.data.guideDismissed is bool)
+      );
+
+      allow delete: if false;
+    }
+
+    match /invites/{email} {
+      allow get: if isAdmin() || (isAuthenticated() && email == authEmail());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        request.resource.data.email is string &&
+        request.resource.data.email.lower() == email &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() >= 1 &&
+        validRole(request.resource.data.role) &&
+        request.resource.data.active is bool;
+
+      allow update: if isAdmin() || (
+        isAuthenticated() &&
+        email == authEmail() &&
+        resource.data.active == true &&
+        resource.data.linkedUid == '' &&
+        request.resource.data.linkedUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedUid', 'updatedAt'])
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // Academic Structure (Admin Managed)
+    // =========================================================================
+
+    match /departments/{deptId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() &&
+        request.resource.data.code is string &&
+        request.resource.data.name is string;
+      allow delete: if false;
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() &&
+        request.resource.data.code is string &&
+        request.resource.data.name is string &&
+        request.resource.data.departmentId is string;
+      allow delete: if false;
+    }
+
+    match /academicYears/{yearId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() &&
+        request.resource.data.name is string &&
+        request.resource.data.startDate is string &&
+        request.resource.data.endDate is string;
+      allow delete: if false;
+    }
+
+    match /semesters/{semesterId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() &&
+        request.resource.data.name is string &&
+        request.resource.data.academicYearId is string &&
+        request.resource.data.archived is bool;
+      allow delete: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() &&
+        request.resource.data.code is string &&
+        request.resource.data.name is string;
+      allow delete: if false;
+    }
+
+    match /holidays/{holidayId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin() &&
+        request.resource.data.date is string &&
+        request.resource.data.name is string;
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // Classes, Enrolments, and Timetable
+    // =========================================================================
+
+    match /classes/{classId} {
+      allow get: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && resource.data.lecturerUid == request.auth.uid) ||
+        (isMonitor() && resource.data.monitorUid == request.auth.uid) ||
+        (isStudent() && isEnrolledInClass(classId));
+
+      allow list: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && resource.data.lecturerUid == request.auth.uid) ||
+        (isMonitor() && resource.data.monitorUid == request.auth.uid);
+
+      allow create: if isAdmin() &&
+        request.resource.data.code is string &&
+        request.resource.data.name is string &&
+        request.resource.data.departmentId is string &&
+        request.resource.data.lateThresholdMinutes is int &&
+        request.resource.data.lateThresholdMinutes >= 0 &&
+        request.resource.data.lateThresholdMinutes <= 180;
+
+      allow update: if isAdmin() || (
+        isLecturer() &&
+        resource.data.lecturerUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lateThresholdMinutes', 'updatedAt']) &&
+        request.resource.data.lateThresholdMinutes is int &&
+        request.resource.data.lateThresholdMinutes >= 0 &&
+        request.resource.data.lateThresholdMinutes <= 180
+      );
+
+      allow delete: if false;
+    }
+
+    match /enrolments/{enrolmentId} {
+      allow read: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && resource.data.lecturerUid == request.auth.uid) ||
+        (isMonitor() && resource.data.monitorUid == request.auth.uid) ||
+        (isStudent() && (resource.data.studentUid == request.auth.uid || resource.data.studentEmail == authEmail()));
+
+      allow create, update: if isAdmin() &&
+        request.resource.data.classId is string &&
+        request.resource.data.departmentId is string &&
+        request.resource.data.studentEmail is string &&
+        request.resource.data.active is bool;
+
+      allow update: if isStudent() &&
+        resource.data.studentEmail == authEmail() &&
+        resource.data.studentUid == '' &&
+        request.resource.data.studentUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentUid', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /timetableEntries/{entryId} {
+      allow read: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && resource.data.lecturerUid == request.auth.uid) ||
+        (isMonitor() && exists(classDocPath(resource.data.classId)) &&
+          get(classDocPath(resource.data.classId)).data.monitorUid == request.auth.uid) ||
+        (isStudent() && isEnrolledInClass(resource.data.classId));
+
+      allow create, update: if isAdmin() &&
+        request.resource.data.classId is string &&
+        request.resource.data.roomId is string &&
+        request.resource.data.dayOfWeek is number &&
+        request.resource.data.dayOfWeek >= 1 &&
+        request.resource.data.dayOfWeek <= 7;
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // Attendance Sessions, Private Rotating QR Secret & Records
+    // =========================================================================
+
+    match /sessions/{sessionId} {
+      allow get: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && (resource.data.lecturerUid == request.auth.uid || resource.data.substituteUid == request.auth.uid)) ||
+        (isMonitor() && resource.data.monitorUid == request.auth.uid) ||
+        (isStudent() && isEnrolledInClass(resource.data.classId));
+
+      allow list: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && (resource.data.lecturerUid == request.auth.uid || resource.data.substituteUid == request.auth.uid)) ||
+        (isMonitor() && resource.data.monitorUid == request.auth.uid);
+
+      // Admin, assigned primary Lecturer, or assigned Class Monitor (draft only).
+      // Substitutes CANNOT create sessions. Opening a session requires server timestamp openedAtTs.
+      allow create: if validSessionStatus(request.resource.data.status) &&
+        request.resource.data.version == 1 &&
+        request.resource.data.classId is string &&
+        request.resource.data.lateThresholdMinutes is int &&
+        request.resource.data.lateThresholdMinutes >= 0 &&
+        request.resource.data.lateThresholdMinutes <= 180 &&
+        (request.resource.data.status != 'open' || request.resource.data.openedAtTs == request.time) &&
+        exists(classDocPath(request.resource.data.classId)) &&
+        (
+          isAdmin() ||
+          (
+            isLecturer() &&
+            request.resource.data.lecturerUid == request.auth.uid &&
+            get(classDocPath(request.resource.data.classId)).data.lecturerUid == request.auth.uid
+          ) ||
+          (
+            isMonitor() &&
+            request.resource.data.monitorUid == request.auth.uid &&
+            request.resource.data.status == 'draft' &&
+            get(classDocPath(request.resource.data.classId)).data.monitorUid == request.auth.uid
+          )
+        );
+
+      // openedAtTs is stamped by server when transitioning draft -> open and immutable thereafter.
+      // version must increase by exactly 1 on every update to prevent stale concurrent overwrites.
+      allow update: if validSessionStatus(request.resource.data.status) &&
+        request.resource.data.classId == resource.data.classId &&
+        request.resource.data.departmentId == resource.data.departmentId &&
+        request.resource.data.lateThresholdMinutes is int &&
+        request.resource.data.lateThresholdMinutes >= 0 &&
+        request.resource.data.lateThresholdMinutes <= 180 &&
+        request.resource.data.version is int &&
+        request.resource.data.version == resource.data.version + 1 &&
+        (
+          (resource.data.status == 'draft' && request.resource.data.status == 'open' && request.resource.data.openedAtTs == request.time) ||
+          (!(resource.data.status == 'draft' && request.resource.data.status == 'open') &&
+            (
+              !('openedAtTs' in resource.data) ||
+              request.resource.data.openedAtTs == resource.data.openedAtTs
+            ))
+        ) &&
+        (
+          isAdmin() ||
+          (
+            isLecturer() &&
+            resource.data.lecturerUid == request.auth.uid &&
+            request.resource.data.lecturerUid == resource.data.lecturerUid
+          ) ||
+          (
+            // Substitute lecturer scoped ONLY to this assigned session; cannot reassign substitute or lecturer
+            isLecturer() &&
+            resource.data.substituteUid == request.auth.uid &&
+            request.resource.data.lecturerUid == resource.data.lecturerUid &&
+            request.resource.data.substituteUid == resource.data.substituteUid
+          ) ||
+          (
+            // Monitor can only edit draft sessions and cannot submit/open/cancel
+            isMonitor() &&
+            resource.data.monitorUid == request.auth.uid &&
+            resource.data.status == 'draft' &&
+            request.resource.data.status == 'draft' &&
+            request.resource.data.lecturerUid == resource.data.lecturerUid &&
+            request.resource.data.substituteUid == resource.data.substituteUid
+          )
+        );
+
+      allow delete: if false;
+
+      // Rotating 30-second QR secret code document. Students can NEVER read or write this document.
+      match /private/qr {
+        allow get: if canManageSessionQr(sessionId);
+        allow list: if false;
+        allow create, update: if isValidQrCodeWrite(sessionId);
+        allow delete: if canManageSessionQr(sessionId);
+      }
+    }
+
+    match /attendanceRecords/{recordId} {
+      allow read: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && (resource.data.lecturerUid == request.auth.uid || resource.data.substituteUid == request.auth.uid)) ||
+        (isMonitor() && resource.data.monitorUid == request.auth.uid) ||
+        (isStudent() && (resource.data.studentUid == request.auth.uid || resource.data.studentEmail == authEmail()));
+
+      allow create: if activeRole() == 'student'
+        ? canStudentQrCheckIn(recordId, request.resource.data)
+        : canStaffCreateAttendance(recordId, request.resource.data, activeRole());
+
+      // Students can NEVER update their own attendance records.
+      // Updates require version increment (blocks stale offline draft overwrites).
+      // Post-submission corrections require a stated correctionReason.
+      allow update: if canStaffUpdateAttendance(request.resource.data, resource.data, activeRole());
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Leave & Permission Requests
+    // =========================================================================
+
+    match /leaveRequests/{requestId} {
+      allow read: if isAdmin() ||
+        (isHoD() && resource.data.departmentId == userDept()) ||
+        (isLecturer() && resource.data.lecturerUid == request.auth.uid) ||
+        (isStudent() && resource.data.studentUid == request.auth.uid);
+
+      allow create: if isStudent() &&
+        request.resource.data.studentUid == request.auth.uid &&
+        request.resource.data.studentEmail is string &&
+        request.resource.data.studentEmail.lower() == authEmail() &&
+        request.resource.data.studentName is string &&
+        request.resource.data.studentName == currentUser().name &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.type in ['leave', 'permission'] &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() >= 3 &&
+        request.resource.data.reason.size() <= 1000 &&
+        request.resource.data.fromDate is string &&
+        request.resource.data.toDate is string &&
+        request.resource.data.fromDate.size() == 10 &&
+        request.resource.data.toDate.size() == 10 &&
+        request.resource.data.fromDate <= request.resource.data.toDate &&
+        isEnrolledInClass(request.resource.data.classId) &&
+        exists(classDocPath(request.resource.data.classId)) &&
+        request.resource.data.lecturerUid == get(classDocPath(request.resource.data.classId)).data.lecturerUid &&
+        request.resource.data.departmentId == get(classDocPath(request.resource.data.classId)).data.departmentId;
+
+      allow update: if resource.data.status == 'pending' &&
+        request.resource.data.status in ['approved', 'rejected'] &&
+        request.resource.data.reviewerUid == request.auth.uid &&
+        request.resource.data.reviewerComment is string &&
+        request.resource.data.reviewerComment.size() >= 1 &&
+        request.resource.data.reviewerComment.size() <= 1000 &&
+        (!('reviewerRole' in request.resource.data) || request.resource.data.reviewerRole == activeRole()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'reviewerUid', 'reviewerName', 'reviewerRole', 'reviewerComment', 'reviewedAt', 'updatedAt'
+        ]) &&
+        (
+          isAdmin() ||
+          (isHoD() && resource.data.departmentId == userDept()) ||
+          (isLecturer() && resource.data.lecturerUid == request.auth.uid)
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Notifications, Audit Logs, and System Settings
+    // =========================================================================
+
+    match /notifications/{notifId} {
+      allow read: if isActiveUser() && resource.data.recipientUid == request.auth.uid;
+
+      allow create: if canCreateNotification(request.resource.data);
+
+      allow update: if isActiveUser() &&
+        resource.data.recipientUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+        request.resource.data.read is bool;
+
+      allow delete: if isActiveUser() && resource.data.recipientUid == request.auth.uid;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+
+      allow create: if isActiveUser() &&
+        request.resource.data.actorUid == request.auth.uid &&
+        request.resource.data.actorEmail is string &&
+        request.resource.data.actorEmail.lower() == authEmail() &&
+        request.resource.data.actorRole == activeRole() &&
+        request.resource.data.action is string &&
+        isAllowedAuditAction(activeRole(), request.resource.data.action) &&
+        request.resource.data.targetCollection is string &&
+        request.resource.data.targetCollection.size() >= 1 &&
+        request.resource.data.targetCollection.size() <= 80 &&
+        request.resource.data.targetId is string &&
+        request.resource.data.targetId.size() >= 1 &&
+        request.resource.data.targetId.size() <= 160 &&
+        (!('oldValue' in request.resource.data) || (request.resource.data.oldValue is string && request.resource.data.oldValue.size() <= 1000)) &&
+        (!('newValue' in request.resource.data) || (request.resource.data.newValue is string && request.resource.data.newValue.size() <= 1000)) &&
+        (!('reason' in request.resource.data) || (request.resource.data.reason is string && request.resource.data.reason.size() <= 1000)) &&
+        request.resource.data.createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /settings/{docId} {
+      allow read: if isActiveUser();
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Manual bootstrap admin pointer (created only via Firebase Console; never client-accessible)
+    match /system/bootstrap {
+      allow read, write: if false;
+    }
+
+    // Health check doc for Firebase SDK connectivity verification
+    match /test/connection {
+      allow get: if isAuthenticated();
+      allow list, write: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
